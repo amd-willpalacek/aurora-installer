@@ -1405,6 +1405,65 @@
       }
     }
 
+    func testLaunchCheckNeverPromptsAndDoesNotInferOwnershipFromAnInstallation() async throws {
+      let environment = MockInstallerEnvironment()
+      environment.hasCompletedInstallation = true
+      let target = try XCTUnwrap(environment.accountReply?.target)
+      let binding = String(repeating: "e", count: 64)
+      environment.accountReply = RecoveryAccountReply(
+        ticket: "one", target: target, jobBinding: binding)
+      for status in [InstallerHelperStatus.missing, .disabled, .busy, .outdated] {
+        environment.helper = HelperDisplay(status: status, canInstall: true)
+        let result = await InstallerSession.unfinishedOwnerOnLaunch(in: environment)
+        XCTAssertNil(result)
+      }
+      environment.helper = HelperDisplay(status: .current)
+      environment.pendingInstallation = true
+      let running = await InstallerSession.unfinishedOwnerOnLaunch(in: environment)
+      XCTAssertNil(running)
+      XCTAssertTrue(environment.accountCalls.isEmpty)
+      environment.pendingInstallation = false
+      let noOwner = await InstallerSession.unfinishedOwnerOnLaunch(in: environment)
+      XCTAssertNil(noOwner)
+      environment.accountReply = nil
+      let finished = await InstallerSession.unfinishedOwnerOnLaunch(in: environment)
+      XCTAssertNil(finished)
+      XCTAssertEqual(environment.accountCalls, ["inspect", "inspect"])
+      XCTAssertTrue(environment.calls.isEmpty)
+    }
+
+    func testFinishFromWelcomeRequiresAFreshEligibleOwnerOnTheSameInstallation() async throws {
+      let environment = MockInstallerEnvironment()
+      environment.hasCompletedInstallation = true
+      let target = try XCTUnwrap(environment.accountReply?.target)
+      let binding = String(repeating: "d", count: 64)
+      let account = RecoveryAccountRecord(
+        target: target, username: "auroratest",
+        generatedUID: UUID().uuidString, phase: "awaiting-ownership")
+      environment.accountReply = RecoveryAccountReply(
+        ticket: "old", target: target, record: account, jobBinding: binding)
+      let owner = await InstallerSession.unfinishedOwnerOnLaunch(in: environment)
+      let reminder = try XCTUnwrap(owner)
+      XCTAssertTrue(environment.calls.isEmpty)
+      let check = InstallerSession.RecoveryCheck.finishOwner(reminder)
+      XCTAssertTrue(check.requestedByUser)
+      XCTAssertFalse(InstallerSession.RecoveryCheck.saved(reminder).requestedByUser)
+      for scenario in ["finished", "another installation", "same owner"] {
+        let session = InstallerSession(environment: environment)
+        await session.inspect(recoveryCheck: check)
+        environment.accountReply = RecoveryAccountReply(
+          ticket: "fresh", target: target, record: scenario == "finished" ? nil : account,
+          jobBinding: scenario == "another installation"
+            ? String(repeating: "e", count: 64) : binding)
+        let back = await session.resumeWaitingRecovery()
+        XCTAssertEqual(back, scenario != "same owner")
+        XCTAssertEqual(session.recoveryAccount?.ticket, back ? nil : "fresh")
+        XCTAssertNil(session.credentialSheet.context)
+      }
+      XCTAssertEqual(environment.requestShutdownCount, 0)
+      XCTAssertEqual(environment.executeCount, 0)
+    }
+
     func testManualCheckAfterUpgradeRequiresContinueAndFreshHelperDiscovery() async throws {
       let environment = MockInstallerEnvironment()
       environment.helper = HelperDisplay(status: .missing, canInstall: true)

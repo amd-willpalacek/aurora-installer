@@ -46,9 +46,13 @@
     // Keep a manual check available until the helper verifies completion.
     public var manualCheckOnly: Bool { observedStatus == .disabled }
 
+    public func identifiesSameInstallation(as other: RecoveryReminder) -> Bool {
+      other.jobBinding == jobBinding && other.systemVolume == systemVolume
+    }
+
     public func matches(_ reply: RecoveryAccountReply) -> Bool {
       guard let fresh = reply.reminder else { return false }
-      return fresh.jobBinding == jobBinding && fresh.systemVolume == systemVolume
+      return identifiesSameInstallation(as: fresh)
     }
 
     var valid: Bool {

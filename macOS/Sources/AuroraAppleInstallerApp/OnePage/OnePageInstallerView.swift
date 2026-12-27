@@ -166,8 +166,11 @@ struct OnePageInstallerView: View {
       await session.inspect(recoveryCheck: check)
       // Discovery comes only from an explicit click on the welcome page
       // or menu. A reminder on launch waits for Continue.
-      if case .discover = check, !Task.isCancelled {
-        _ = await session.resumeWaitingRecovery()
+      if check?.requestedByUser == true, !Task.isCancelled,
+        await session.resumeWaitingRecovery()
+      {
+        onChooseSystem?()
+        return
       }
       await session.refreshChannelAvailability()
     }

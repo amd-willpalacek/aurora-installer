@@ -75,6 +75,38 @@
     public enum RecoveryCheck: Sendable {
       case saved(RecoveryReminder)
       case discover
+      case finishOwner(RecoveryReminder)
+
+      public var requestedByUser: Bool {
+        switch self {
+        case .saved: false
+        case .discover, .finishOwner: true
+        }
+      }
+    }
+
+    /// Never launch or upgrade a helper just to populate the welcome page.
+    /// An older installation may have no local reminder. Its protected
+    /// records are visible only to the authenticated service.
+    public static func unfinishedOwnerOnLaunch(in environment: any InstallerEnvironment) async
+      -> RecoveryReminder?
+    {
+      guard !environment.isSimulation, (try? environment.hasPendingInstallation()) == false,
+        await environment.probeHelperStatus().isCurrent,
+        let reply = try? await environment.inspectRecoveryAccount()
+      else { return nil }
+      return ownerReminder(reply)
+    }
+
+    /// The helper returns an account only after checking the matching
+    /// volume owner and outstanding work. Keep just the installation
+    /// identity for display. Check the account again when Finish is clicked.
+    private static func ownerReminder(_ reply: RecoveryAccountReply) -> RecoveryReminder? {
+      guard let record = reply.record, record.target == reply.target,
+        ["prepared", "awaiting-ownership", "finalized"].contains(record.phase),
+        (try? record.validate()) != nil
+      else { return nil }
+      return reply.reminder
     }
 
     private var recoveryCheck: RecoveryCheck?
@@ -536,6 +568,11 @@
         switch check {
         case .saved(let reminder):
           guard let result, reminder.matches(result) else {
+            recoveryCheck = nil
+            return true
+          }
+        case .finishOwner(let reminder):
+          guard let result, reminder.matches(result), Self.ownerReminder(result) != nil else {
             recoveryCheck = nil
             return true
           }
