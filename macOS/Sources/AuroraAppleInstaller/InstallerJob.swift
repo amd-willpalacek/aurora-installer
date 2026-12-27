@@ -917,6 +917,19 @@
 
     func canRetryNow(_ identity: InstallerJobPlanIdentity) -> Bool { retryEligibility(identity) }
 
+    /// True while any installation job is preparing, running, held for same-boot
+    /// inspection, or persistent job state couldn't be read.
+    var hasUnfinishedWork: Bool {
+      lock.withLock {
+        if loadError != nil { return true }
+        if !loaded {
+          do { try load() } catch { return true }
+        }
+        if !interruptedWorkHoldJobIDs.isEmpty { return true }
+        return records.values.contains { $0.phase == .preparing || $0.phase == .running }
+      }
+    }
+
     /// Imported packages hold a full payload. Before any request, keep only
     /// those a job can still retry or inspect: a finished job that can no
     /// longer be retried gives up its package, and a package no job names is

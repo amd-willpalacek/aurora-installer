@@ -25,6 +25,7 @@
     private let label: String
     private let bundledHelper: URL
     private let helperRequirement: @Sendable () throws -> String
+    private let sessionAuthorization: SessionAuthorization
 
     /// - Parameter helperRequirement: the code signing requirement the
     ///   root-owned copy must meet, from the release configuration; the same
@@ -32,10 +33,12 @@
     public init(
       label: String = InstallerProductIdentity.helperIdentifier,
       bundledHelper: URL = SessionHelperLauncher.bundledHelperURL(),
+      sessionAuthorization: SessionAuthorization = .shared,
       helperRequirement: @escaping @Sendable () throws -> String
     ) {
       self.label = label
       self.bundledHelper = bundledHelper
+      self.sessionAuthorization = sessionAuthorization
       self.helperRequirement = helperRequirement
     }
 
@@ -81,8 +84,14 @@
       allowingDialog: Bool,
       confirm: @escaping @Sendable () async -> Bool
     ) async -> InstallerHelperBlessResult {
+      let sessionAuthorization = sessionAuthorization
       let authorized = await Task.detached {
-        LaunchAuthorization.authorize(
+        if credentials == nil && allowingDialog {
+          return sessionAuthorization.authorize(
+            rights: [Self.modifyDaemonsRight, SessionAuthorization.adminRight],
+            allowingDialog: true)
+        }
+        return LaunchAuthorization.authorize(
           right: Self.modifyDaemonsRight, credentials: credentials,
           allowingDialog: allowingDialog)
       }.value

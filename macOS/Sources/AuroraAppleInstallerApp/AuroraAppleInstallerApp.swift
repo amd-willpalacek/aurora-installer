@@ -194,6 +194,11 @@ final class InstallerApplicationDelegate: NSObject, NSApplicationDelegate, NSWin
   func applicationWillTerminate(_ notification: Notification) {
     if !Self.isSimulatedLaunch {
       StubPrefetchOrchestrator.shared.cancelForQuit()
+      if !Self.installationInProgress {
+        InstallerHelperSetup.retireSessionOnQuit()
+      } else {
+        SessionAuthorization.shared.reset()
+      }
     }
   }
 
