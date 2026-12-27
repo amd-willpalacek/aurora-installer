@@ -13,10 +13,11 @@
     public let jobBinding: String?
 
     public var reminder: RecoveryReminder? {
-      guard let jobBinding, let target, ticket != nil,
-        let volume = UUID(uuidString: target.systemUUID)
+      guard let jobBinding, let target, let ticket, !ticket.isEmpty, message == nil,
+        (try? target.validate()) != nil, let volume = UUID(uuidString: target.systemUUID)
       else { return nil }
-      return RecoveryReminder(jobBinding: jobBinding, systemVolume: volume)
+      let reminder = RecoveryReminder(jobBinding: jobBinding, systemVolume: volume)
+      return reminder.valid ? reminder : nil
     }
 
     public init(

@@ -54,6 +54,7 @@ struct AuroraWelcomeView: View {
   /// Developer mode may add distributions that aren't ready for everyone.
   var distributions: [DistributionDescriptor]
   var onContinue: () -> Void
+  private var onCheckRecovery: (() -> Void)?
   /// Reports laid-out frames by identifier, for layout tests.
   private var onLayoutFrame: ((String, CGRect) -> Void)?
   @FocusState private var focusedTile: Int?
@@ -63,6 +64,7 @@ struct AuroraWelcomeView: View {
     selection: Binding<AuroraInstallationSelection>, device: MacHeaderDisplay = .unknown,
     channel: ReleaseChannel? = nil, availability: ReleaseChannelAvailability? = nil,
     distributions: [DistributionDescriptor] = DistributionRegistry.installable,
+    onCheckRecovery: (() -> Void)? = nil,
     onContinue: @escaping () -> Void, onLayoutFrame: ((String, CGRect) -> Void)? = nil
   ) {
     self._selection = selection
@@ -71,6 +73,7 @@ struct AuroraWelcomeView: View {
     self.availability = availability
     self.distributions = distributions
     self.onContinue = onContinue
+    self.onCheckRecovery = onCheckRecovery
     self.onLayoutFrame = onLayoutFrame
   }
 
@@ -149,6 +152,7 @@ struct AuroraWelcomeView: View {
       } note: {
         Text(OmarchyStrings.current.greeterHint)
       } actions: {
+        recoveryCheck
         Button("Install \(welcome.target.shortTitle)") {
           select(welcome.target)
           onContinue()
@@ -163,6 +167,15 @@ struct AuroraWelcomeView: View {
       }
     } else {
       chooser
+    }
+  }
+
+  @ViewBuilder
+  private var recoveryCheck: some View {
+    if let onCheckRecovery {
+      Button("Check Recovery User…", action: onCheckRecovery)
+        .auroraSecondaryButton()
+        .chooserFrame("check-recovery", to: onLayoutFrame)
     }
   }
 
@@ -212,6 +225,7 @@ struct AuroraWelcomeView: View {
       }
       .chooserFrame("notice", to: onLayoutFrame)
     } actions: {
+      recoveryCheck
       Button("Continue", action: onContinue)
         .auroraPrimaryButton()
         .keyboardShortcut(.defaultAction)
