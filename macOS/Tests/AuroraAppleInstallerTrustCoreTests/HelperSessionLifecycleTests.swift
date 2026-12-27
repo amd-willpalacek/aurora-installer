@@ -10,7 +10,8 @@
     override func setUpWithError() throws {
       root = FileManager.default.temporaryDirectory
         .appendingPathComponent("session-helper-tests-\(UUID())", isDirectory: true)
-      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(
+        at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
 
     override func tearDownWithError() throws {
@@ -300,7 +301,7 @@
 
       // Start a persistent installation job (simulating background install after quit).
       let ticket = try InstallerJobTicket(
-        bindingDigest: String(repeating: "a", count: 64),
+        bindingDigest: "sha256:" + String(repeating: "a", count: 64),
         selection: AuroraInstallationSelection())
       let conf = try InstallConf(encrypt: false, lane: "rc")
       let start = InstallerJobStartRequest(
