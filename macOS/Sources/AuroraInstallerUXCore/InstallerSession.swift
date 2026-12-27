@@ -111,14 +111,66 @@
 
     private var recoveryCheck: RecoveryCheck?
     public var waitingForRecovery: Bool { recoveryCheck != nil }
-    public var recoveryResumeHeadline: String {
-      if case .saved(let reminder) = recoveryCheck, reminder.launcherActive {
-        return "Your installation is waiting for its last step"
-      }
-      return "Check your last installation"
-    }
+    public var recoveryResumeHeadline: String { recoveryResumePresentation.headline }
+    public var recoveryResumeLines: [String] { recoveryResumePresentation.lines }
     public private(set) var recoveryResumeMessage: String?
     public private(set) var recoveryResumeSwitchedOff = false
+
+    private var recoveryResumePresentation: PlainLanguage.RecoveryResumeCopy {
+      Self.recoveryResumePresentation(
+        for: recoveryCheck, in: lastHost?.diskLayout, message: recoveryResumeMessage)
+    }
+
+    static func recoveryResumePresentation(
+      for check: RecoveryCheck?, in layout: DiskLayoutDisplay?, message: String?
+    ) -> PlainLanguage.RecoveryResumeCopy {
+      guard let check else {
+        return PlainLanguage.recoveryResumeCopy(
+          volumeName: nil, bytes: nil, duplicateName: false, launcherActive: false,
+          isDiscover: true, message: message)
+      }
+      switch check {
+      case .discover:
+        return PlainLanguage.recoveryResumeCopy(
+          volumeName: nil, bytes: nil, duplicateName: false, launcherActive: false,
+          isDiscover: true, message: message)
+      case .saved(let reminder), .finishOwner(let reminder):
+        let launcherActive: Bool
+        if case .saved = check {
+          launcherActive = reminder.launcherActive
+        } else {
+          launcherActive = false
+        }
+        func displayName(_ row: DiskLayoutDisplay.Row) -> String? {
+          let raw = (row.leftoverVolumeName ?? row.name)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          return raw.isEmpty ? nil : raw
+        }
+        let startupRows = (layout?.rows ?? []).filter(\.hasStartupVolume)
+        let matches = startupRows.filter { row in
+          guard let uuid = row.systemVolumeUUID else { return false }
+          return UUID(uuidString: uuid) == reminder.systemVolume
+        }
+        let matchedRow = matches.count == 1 ? matches[0] : nil
+        let observedName = reminder.observedVolumeName?
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName =
+          matchedRow.flatMap(displayName)
+          ?? (observedName?.isEmpty == false ? observedName : nil)
+        let duplicateName: Bool
+        if let matchedRow, let resolvedName {
+          let key = resolvedName.lowercased()
+          duplicateName = startupRows.contains { other in
+            other.id != matchedRow.id && displayName(other)?.lowercased() == key
+          }
+        } else {
+          duplicateName = false
+        }
+        return PlainLanguage.recoveryResumeCopy(
+          volumeName: resolvedName, bytes: matchedRow?.bytes, duplicateName: duplicateName,
+          launcherActive: launcherActive, isDiscover: false, message: message)
+      }
+    }
 
     /// Live per-artifact download progress keyed by role, published from the
     /// stager's handler after a main-actor hop.

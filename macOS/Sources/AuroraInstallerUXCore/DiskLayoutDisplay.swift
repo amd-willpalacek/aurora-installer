@@ -98,6 +98,8 @@
       public let icon: RowIcon
       /// The startup container's partition UUID, which Erase must match.
       public let startupContainerUUID: String?
+      /// The APFS System volume UUID inside the startup container, when known.
+      public let systemVolumeUUID: String?
       /// Only the startup container an unfinished installation left.
       public let partial: Bool
       /// False when the row has no startup container of its own. Another
@@ -118,9 +120,9 @@
 
       public init(
         id: String, kind: Kind, name: String, bytes: UInt64, icon: RowIcon,
-        startupContainerUUID: String? = nil, partial: Bool = false,
-        hasStartupVolume: Bool = true, canReclaimSpace: Bool = false, erase: Availability? = nil,
-        eraseTarget: EraseTarget? = nil, reset: Availability? = nil,
+        startupContainerUUID: String? = nil, systemVolumeUUID: String? = nil,
+        partial: Bool = false, hasStartupVolume: Bool = true, canReclaimSpace: Bool = false,
+        erase: Availability? = nil, eraseTarget: EraseTarget? = nil, reset: Availability? = nil,
         shrink: InstallerPlanTarget? = nil, leftoverVolumeName: String? = nil
       ) {
         self.leftoverVolumeName = leftoverVolumeName
@@ -131,6 +133,7 @@
         self.bytes = bytes
         self.icon = icon
         self.startupContainerUUID = startupContainerUUID
+        self.systemVolumeUUID = systemVolumeUUID
         self.partial = partial
         self.hasStartupVolume = hasStartupVolume
         self.canReclaimSpace = canReclaimSpace
@@ -446,7 +449,7 @@
           rows.append(
             Row(
               id: id, kind: .macOS, name: region.name, bytes: region.lengthBytes,
-              icon: icon(region),
+              icon: icon(region), systemVolumeUUID: region.systemVolumeUUID,
               erase: region.isRunningMacOS ? nil : eraseAvailability(region),
               eraseTarget: eraseTarget(region, index: index), shrink: shrink))
         case .linux:
@@ -472,8 +475,8 @@
               Row(
                 id: id, kind: .otherLinux, name: linuxName(region), bytes: region.lengthBytes,
                 icon: region.isLeftover ? .linuxDrive : icon(region),
-                startupContainerUUID: region.uuid, erase: erase,
-                eraseTarget: eraseTarget(region, index: index),
+                startupContainerUUID: region.uuid, systemVolumeUUID: region.systemVolumeUUID,
+                erase: erase, eraseTarget: eraseTarget(region, index: index),
                 leftoverVolumeName: region.isLeftover ? region.name : nil))
             continue
           }
@@ -485,7 +488,8 @@
           rows.append(
             Row(
               id: id, kind: .aurora, name: region.name, bytes: region.lengthBytes,
-              icon: icon(region), startupContainerUUID: region.uuid, partial: region.partial,
+              icon: icon(region), startupContainerUUID: region.uuid,
+              systemVolumeUUID: region.systemVolumeUUID, partial: region.partial,
               erase: erase, eraseTarget: eraseTarget(region, index: index), reset: reset))
         case .free:
           segments.append(Segment(id: id, kind: .free, name: "Free", bytes: region.lengthBytes))
