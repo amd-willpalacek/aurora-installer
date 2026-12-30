@@ -79,12 +79,7 @@
       ).uuidString
     }
 
-    /// Best-effort lookup for the preserved-install peer check.
-    static func read(identifier: String, size: UInt64) -> Self? {
-      try? probe(identifier: identifier, size: size)
-    }
-
-    /// Erase must distinguish a readable non-Btrfs partition from a failed probe.
+    /// Erase and Reset distinguish a readable non-Btrfs partition from a failed probe.
     static func probe(identifier: String, size: UInt64) throws -> Self? {
       guard NativeInspectionCommands.identifier(identifier),
         size >= primaryOffset + UInt64(superblockBytes)
@@ -121,19 +116,19 @@
       return parsed
     }
 
-    /// Returns device count and other Linux partitions on the same disk that
-    /// share `root`'s Btrfs FSID whenever `root` is a multi-device Btrfs volume.
+    /// Other Linux partitions sharing this member's filesystem on the same disk.
     static func multiDevicePeerPartitions(
-      for root: RemovalPartition, in snapshot: RemovalSnapshot,
-      read: (RemovalPartition) -> Self?
-    ) -> (deviceCount: UInt64, peers: [RemovalPartition])? {
-      guard root.type == "Linux Filesystem", let info = read(root), info.isMultiDevice else {
+      for member: RemovalPartition, in snapshot: RemovalSnapshot,
+      read: (RemovalPartition) throws -> Self?
+    ) rethrows -> (deviceCount: UInt64, peers: [RemovalPartition])? {
+      guard member.type == "Linux Filesystem", let info = try read(member), info.isMultiDevice
+      else {
         return nil
       }
-      let peers = snapshot.partitions
-        .filter { $0.uuid != root.uuid && $0.type == "Linux Filesystem" }
+      let peers = try snapshot.partitions
+        .filter { $0.uuid != member.uuid && $0.type == "Linux Filesystem" }
         .sorted { $0.offset < $1.offset }
-        .filter { read($0)?.fsid == info.fsid }
+        .filter { try read($0)?.fsid == info.fsid }
       return (info.numDevices, peers)
     }
 

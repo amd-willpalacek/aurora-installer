@@ -14,9 +14,8 @@
     /// from the selected release on a same-distro Reset. Update Boot Loader
     /// re-enrolls the current Stage 1.
     case earlierStage1
-    /// The Linux root partition belongs to a multi-device Btrfs filesystem,
-    /// so Reset would overwrite only one member and orphan the others.
-    case multiDeviceRoot(rootIdentifier: String, deviceCount: UInt64, peerIdentifiers: [String])
+    case unreadableBtrfs(identifier: String)
+    case multiDevicePartition(identifier: String, deviceCount: UInt64, peerIdentifiers: [String])
   }
 
   /// Read-only admission of an existing compatible installation for a future
@@ -30,6 +29,27 @@
     let boot: RemovalPartition
     let root: RemovalPartition
     let identityDigest: String
+
+    /// Reset rewrites both images. Check both before either write, including on retry.
+    func checkBtrfs(
+      in snapshot: RemovalSnapshot, read: (RemovalPartition) throws -> NativeBtrfsSuperblock?
+    ) throws {
+      func checked(_ part: RemovalPartition) throws -> NativeBtrfsSuperblock? {
+        do { return try read(part) } catch {
+          throw NativePreservedInstallError.unreadableBtrfs(identifier: part.identifier)
+        }
+      }
+      for member in [root, boot] {
+        guard
+          let multi = try NativeBtrfsSuperblock.multiDevicePeerPartitions(
+            for: member, in: snapshot, read: checked)
+        else { continue }
+        let row = Set([stub.uuid, esp.uuid, boot.uuid, root.uuid])
+        let peers = multi.peers.filter { !row.contains($0.uuid) }.map(\.identifier)
+        throw NativePreservedInstallError.multiDevicePartition(
+          identifier: member.identifier, deviceCount: multi.deviceCount, peerIdentifiers: peers)
+      }
+    }
 
     static func admit(
       _ collected: NativeCollectedDisk, sourceIdentifier: String, title: String,

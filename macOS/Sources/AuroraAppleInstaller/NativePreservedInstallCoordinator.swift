@@ -24,8 +24,8 @@
       @Sendable (ImportedEngineHandoffPackage, MachineOwnerAuthorization) throws ->
         NativeSourceBootstrap =
         { try NativeSourceOwnerAdmission().check(package: $0, authorization: $1) }
-    var readBtrfsSuperblock: @Sendable (RemovalPartition) -> NativeBtrfsSuperblock? = {
-      NativeBtrfsSuperblock.read(identifier: $0.identifier, size: $0.size)
+    var readBtrfsSuperblock: @Sendable (RemovalPartition) throws -> NativeBtrfsSuperblock? = {
+      try NativeBtrfsSuperblock.probe(identifier: $0.identifier, size: $0.size)
     }
 
     func execute(
@@ -103,21 +103,7 @@
         firmwareVersion: firmware.version.components(separatedBy: " ")[0],
         installedStage1: installedStage1, enrolledExecuteWindow: try enrolledExecuteWindow(),
         executeWindow: executeWindow)
-      if let multi = NativeBtrfsSuperblock.multiDevicePeerPartitions(
-        for: prepared.target.root, in: prepared.diskSnapshot, read: readBtrfsSuperblock)
-      {
-        let rowUUIDs = Set([
-          prepared.target.stub.uuid, prepared.target.esp.uuid,
-          prepared.target.boot.uuid, prepared.target.root.uuid,
-        ])
-        let peers = multi.peers
-          .filter { !rowUUIDs.contains($0.uuid) }
-          .map(\.identifier)
-        throw NativePreservedInstallError.multiDeviceRoot(
-          rootIdentifier: prepared.target.root.identifier,
-          deviceCount: multi.deviceCount,
-          peerIdentifiers: peers)
-      }
+      try prepared.target.checkBtrfs(in: prepared.diskSnapshot, read: readBtrfsSuperblock)
       let nativeJournal = try NativePreservedInstallJournal(
         url: journalURL, package: package, transcript: prepared.transcript, owner: owner)
       try nativeJournal.bindInstallConf(installConf)

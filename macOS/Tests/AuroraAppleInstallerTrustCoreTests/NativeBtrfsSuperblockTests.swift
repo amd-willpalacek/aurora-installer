@@ -149,8 +149,8 @@
 
     func testMultiDevicePreservedSummaryStaysWithinNoticeLimit() throws {
       for peers in [[], ["disk0s3"], ["disk0s3", "disk0s9"], ["disk0s3", "disk0s9", "disk0s10"]] {
-        let error = NativePreservedInstallError.multiDeviceRoot(
-          rootIdentifier: "disk0s7", deviceCount: UInt64(max(2, peers.count + 1)),
+        let error = NativePreservedInstallError.multiDevicePartition(
+          identifier: "disk0s7", deviceCount: UInt64(max(2, peers.count + 1)),
           peerIdentifiers: peers)
         let summary = try XCTUnwrap(NativeInstallerExecutor.preservedSummary(for: error))
         XCTAssertLessThanOrEqual(summary.count, EngineFailureNotice.maximumSummaryCharacters)

@@ -58,6 +58,53 @@
       return NativeCollectedDisk(snapshot: snapshot, containers: facts)
     }
 
+    func testResetDoesNotTreatARefusedReadAsAnAbsentSignature() {
+      let part = RemovalPartition(
+        identifier: "invalid-device", uuid: UUID().uuidString,
+        type: "Linux Filesystem", offset: 0, size: 4 << 30, name: "")
+      XCTAssertThrowsError(try NativePreservedInstallCoordinator().readBtrfsSuperblock(part))
+    }
+
+    func testResetStopsOnUnreadableBootRootOrPeerAndAcceptsReadableSingleDevices() throws {
+      let disk = try fixture()
+      let target = try NativePreservedInstallTarget.recognize(disk, sourceIdentifier: "disk0s4")
+      var snapshot = disk.snapshot
+      let peer = RemovalPartition(
+        identifier: "disk0s20", uuid: UUID().uuidString, type: "Linux Filesystem",
+        offset: target.root.end, size: 1 << 30, name: "")
+      snapshot.partitions.append(peer)
+      let multi = NativeBtrfsSuperblock(fsid: UUID().uuidString, numDevices: 2)
+      for part in [target.root, target.boot, peer] {
+        for _ in 0..<2 {
+          XCTAssertThrowsError(
+            try target.checkBtrfs(in: snapshot) { current in
+              if current.uuid == part.uuid { throw CocoaError(.fileReadUnknown) }
+              return part == peer && current == target.root ? multi : nil
+            }
+          ) {
+            XCTAssertEqual(
+              $0 as? NativePreservedInstallError, .unreadableBtrfs(identifier: part.identifier))
+          }
+        }
+      }
+      for part in [target.root, target.boot] {
+        XCTAssertThrowsError(
+          try target.checkBtrfs(in: snapshot) { $0 == part || $0 == peer ? multi : nil }
+        ) {
+          XCTAssertEqual(
+            $0 as? NativePreservedInstallError,
+            .multiDevicePartition(
+              identifier: part.identifier, deviceCount: 2, peerIdentifiers: [peer.identifier]))
+        }
+      }
+      var checked = [String]()
+      try target.checkBtrfs(in: snapshot) { part in
+        checked.append(part.uuid)
+        return part == target.root ? NativeBtrfsSuperblock(fsid: multi.fsid, numDevices: 1) : nil
+      }
+      XCTAssertEqual(Set(checked), [target.root.uuid, target.boot.uuid])
+    }
+
     func testAdmitsExistingAuroraLayoutWithoutChangingItsStageOneIdentity() throws {
       let disk = try fixture()
       let target = try NativePreservedInstallTarget.admit(

@@ -8,6 +8,10 @@ For a macOS resize, the proposed allocation is subtracted from that container. F
 
 A chosen free extent is fixed: the recommendation's minimum, maximum and requested size are all the whole aligned extent, and the page shows no pencil and no draggable divider. It shows the breakdown read-only, with a line saying Aurora uses all of the free space and macOS keeps its size. Only a resize has a size to choose.
 
+## Reset on the Partitions screen
+
+Reset rewrites the Linux boot and root images. Before either write, including on retry, it checks both partitions for multi-device Btrfs membership. A multi-device member, a failed or incomplete read, or a Btrfs signature with invalid metadata stops Reset. A complete read without a Btrfs signature allows other filesystems. The check uses the primary superblock only.
+
 ## Erase on the Partitions screen
 
 Every row except macOS offers Erase: Aurora installations, other installers' Linux, lone startup containers and EFI or Linux partitions, partitions with other file systems, and APFS containers without a system. Erase deletes exactly the row's partitions and leaves their extent unallocated. macOS is never resized, so the freed extent, joined with the free space on either side, is offered next as a free-space target.

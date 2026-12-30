@@ -954,7 +954,13 @@
         return "This installation's boot loader is from an earlier Aurora installer. "
           + "Update its boot loader first, then reset it."
       }
-      if case NativePreservedInstallError.multiDeviceRoot(let root, let count, let peers) = error {
+      if case NativePreservedInstallError.unreadableBtrfs(let identifier) = error {
+        return
+          "Reset stopped because the installer couldn't check whether \(identifier) belongs to a multi-device Btrfs filesystem."
+      }
+      if case NativePreservedInstallError.multiDevicePartition(
+        let identifier, let count, let peers) = error
+      {
         let listed: String
         if peers.isEmpty {
           listed = ""
@@ -963,9 +969,9 @@
         } else {
           listed = " (also \(peers.prefix(2).joined(separator: ", ")), ...)"
         }
-        return "Linux root \(root) spans a \(count)-device Btrfs filesystem\(listed). "
-          + "Reset can't include the other member; back up, erase each Linux row on Partitions, "
-          + "then install fresh."
+        return
+          "Linux partition \(identifier) is part of a \(count)-device Btrfs filesystem\(listed). "
+          + "Reset can't replace it safely. Back up before erasing any Linux rows on Partitions."
       }
       guard
         case NativePreservedInstallError.espFull(let required, let available) = error

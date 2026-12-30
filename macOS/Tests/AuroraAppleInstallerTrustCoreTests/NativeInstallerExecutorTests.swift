@@ -35,13 +35,13 @@
       }
     }
 
-    private struct MultiDeviceRootPreservedReinstall: NativePreservedReinstallExecuting {
+    private struct BtrfsRefusal: NativePreservedReinstallExecuting {
+      let error: NativePreservedInstallError
       func execute(
         _ package: ImportedEngineHandoffPackage, journal: URL,
         authorization: MachineOwnerAuthorization, installConf: InstallConf
       ) async throws -> Data {
-        throw NativePreservedInstallError.multiDeviceRoot(
-          rootIdentifier: "disk0s7", deviceCount: 2, peerIdentifiers: ["disk0s3"])
+        throw error
       }
     }
 
@@ -106,11 +106,38 @@
       }
     }
 
+    func testResetReadFailureNamesThePartitionWithoutPromisingAnUnchangedRetry() async throws {
+      for operation in [EngineHandoffOperation.install, .retryRecoveryAuthorization] {
+        let fixture = try makeFixture(installationIntent: .reinstall)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let executor = fixtureExecutor(
+          effectiveUserID: { 0 },
+          preservedReinstall: BtrfsRefusal(error: .unreadableBtrfs(identifier: "disk0s7")))
+        await assertThrowsErrorAsync(
+          try await executor.execute(
+            fixture.package, authorization: try machineOwnerAuthorization(),
+            operation: operation, installConf: try InstallConf(encrypt: true, lane: "stable"))
+        ) {
+          guard case .engineFailed(let report) = $0 as? NativeInstallerExecutionError else {
+            return XCTFail("Expected a Reset refusal")
+          }
+          XCTAssertEqual(report.notice.diskUnchanged, operation == .install)
+          XCTAssertEqual(report.notice.reason, .unclassified)
+          XCTAssertTrue(report.notice.summary.contains("disk0s7"))
+          XCTAssertTrue(report.notice.summary.contains("Btrfs"))
+          XCTAssertFalse(report.notice.summary.lowercased().contains("erase"))
+        }
+      }
+    }
+
     func testPreservedReinstallRefusesMultiDeviceBtrfsRootWithDiskUnchanged() async throws {
       let fixture = try makeFixture(installationIntent: .reinstall)
       defer { try? FileManager.default.removeItem(at: fixture.root) }
       let executor = fixtureExecutor(
-        effectiveUserID: { 0 }, preservedReinstall: MultiDeviceRootPreservedReinstall())
+        effectiveUserID: { 0 },
+        preservedReinstall: BtrfsRefusal(
+          error: .multiDevicePartition(
+            identifier: "disk0s7", deviceCount: 2, peerIdentifiers: ["disk0s3"])))
       await assertThrowsErrorAsync(
         try await executor.execute(
           fixture.package, authorization: try machineOwnerAuthorization(),
