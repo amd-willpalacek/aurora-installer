@@ -273,6 +273,19 @@
       }
     }
 
+    func testInterruptedDownloadBeforeDiskChanges() {
+      let display = PlainLanguage.engineFailure(
+        EngineFailureNotice(
+          reason: .networkUnavailable, exitStatus: 1, diskUnchanged: true,
+          summary: "A network error interrupted the download."),
+        technicalDetail: "")
+      XCTAssertEqual(
+        display.plainDetail,
+        "A network error stopped the installer from downloading a required file. The disk wasn’t changed."
+      )
+      XCTAssertTrue((display.remedy ?? "").contains("Check again"))
+    }
+
     func testInterruptedDownloadOffersTryAgainWhenTheHelperCanContinue() async throws {
       let environment = MockInstallerEnvironment()
       environment.retryAfterFailure = true
@@ -282,7 +295,7 @@
           EngineXPCSubmissionError.engineFailed(
             EngineFailureNotice(
               reason: .networkUnavailable, exitStatus: 1, diskUnchanged: false,
-              summary: "The connection to Apple's servers was lost.")))
+              summary: "A network error interrupted the download.")))
       ]
       let session = InstallerSession(environment: environment)
       await session.inspect()
@@ -296,6 +309,9 @@
         return XCTFail("Expected the interrupted download")
       }
       XCTAssertEqual(failure.headline, "The download was interrupted")
+      XCTAssertFalse(failure.plainDetail.contains("Apple"))
+      XCTAssertTrue(failure.plainDetail.contains("couldn’t confirm whether disk changes started"))
+      XCTAssertTrue((failure.remedy ?? "").contains("Try again"))
       XCTAssertTrue(failure.retryRecoveryAvailable)
       XCTAssertTrue(session.canRetryRecoveryAuthorization)
       XCTAssertTrue(session.canStartOver)

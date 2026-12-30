@@ -25,7 +25,7 @@
     /// This Mac's boot firmware or macOS is older than every OS firmware the
     /// release allows. The summary names the macOS version to update to.
     case macOSUpdateRequired = 7
-    /// A download from Apple's servers failed after its transient retries.
+    /// A network error interrupted a download. The source may be unknown.
     /// Older apps read this as unclassified.
     case networkUnavailable = 8
     /// The job was started by an older installer with an execution method

@@ -978,7 +978,7 @@
     }
 
     static let networkSummary =
-      "The connection to Apple's servers was lost while the installer was downloading."
+      "A network error interrupted the download."
 
     static let peripheralSummary =
       "This Mac's own calibration and radio data could not be prepared."

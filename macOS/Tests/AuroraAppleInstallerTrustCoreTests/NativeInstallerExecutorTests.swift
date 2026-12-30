@@ -1235,7 +1235,7 @@
           return XCTFail("Expected a typed network failure")
         }
         XCTAssertEqual(report.notice.reason, .networkUnavailable)
-        XCTAssertEqual(report.notice.summary, NativeInstallerExecutor.networkSummary)
+        XCTAssertEqual(report.notice.summary, "A network error interrupted the download.")
         XCTAssertTrue(report.notice.diskUnchanged)
       }
     }

@@ -414,7 +414,7 @@
     private static let interrupted = EngineXPCSubmissionError.engineFailed(
       EngineFailureNotice(
         reason: .networkUnavailable, exitStatus: 1, diskUnchanged: false,
-        summary: "The connection to Apple's servers was lost."))
+        summary: "A network error interrupted the download."))
 
     func testAPauseForThePasswordIsNotAskedAbout() async throws {
       let environment = MockInstallerEnvironment()

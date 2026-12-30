@@ -947,7 +947,7 @@
         return FailureDisplay(
           headline: "The download was interrupted",
           plainDetail:
-            "The connection to Apple’s servers dropped during the download. \(diskState)",
+            "A network error stopped the installer from downloading a required file. \(diskState)",
           technicalDetail: technicalDetail,
           remedy: unchanged
             ? "Check your internet connection, then choose Check again."
