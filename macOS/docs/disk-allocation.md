@@ -26,7 +26,7 @@ The helper's erase review (`AuroraRemovalPlan(erasing:)`) lists every partition 
 
 - the private journal is written before each deletion;
 - the layout must equal the approved one minus what was already removed at every step;
-- the row and the erase rule are checked again before the first deletion;
+- before unmounting any volume, the helper checks the row and erase rule again and requires a fresh review if a multi-device Btrfs warning appears, changes or disappears;
 - containers are deleted first, with no force unmount;
 - an interrupted erase blocks all later disk changes until reviewed.
 

@@ -657,11 +657,26 @@
         // The ticket may be minutes old: the row must still be the same
         // partitions, and the erase rule must still admit them.
         guard let collect else { throw changed }
+        let current: NativeCollectedDisk
         let region: NativeDiskLayout.Region
-        do { region = try AuroraRemovalPlan.erasableRegion(erased.anchor, in: collect()) } catch {
+        do {
+          current = try collect()
+          region = try AuroraRemovalPlan.erasableRegion(erased.anchor, in: current)
+        } catch {
           throw (error as? RemovalFailure) ?? changed
         }
         guard region.memberUUIDs == erased.memberUUIDs else { throw changed }
+
+        // A Btrfs member may become readable without any partition moving.
+        // Use current device names and check the exact warnings the person saw.
+        let members = try plan.members.map { try plan.live($0, in: current.snapshot) }
+        let warnings = NativeBtrfsSuperblock.multiDeviceEraseNotes(
+          erasing: members, snapshot: current.snapshot, read: disks.btrfsSuperblock(of:))
+        guard warnings == (plan.eraseWarnings ?? []) else {
+          throw RemovalFailure(
+            message:
+              "The Btrfs filesystem warnings changed. Close this window and review Erase again.")
+        }
       }
       // Before any record: a volume in use refuses here, and what was
       // unmounted is mounted again whenever execution stops before a record.

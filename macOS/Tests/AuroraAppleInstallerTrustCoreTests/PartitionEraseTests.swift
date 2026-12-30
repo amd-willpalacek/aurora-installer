@@ -91,6 +91,72 @@
         recommendation.maximumBytes + NativePlanRequest.allocationUnitBytes, free.lengthBytes)
     }
 
+    func testANewBtrfsWarningRequiresAnotherEraseReviewBeforeUnmounting() async throws {
+      let fixture = try Fixture.twoInstallations()
+      let disk = fixture.disk
+      let member = NativeBtrfsSuperblock(fsid: UUID().uuidString, numDevices: 2)
+      // Only the other row's member is readable during review.
+      disk.btrfsSuperblocks[Fixture.uuid(830)] = member
+      let root = try temporaryDirectory()
+      defer { try? FileManager.default.removeItem(at: root) }
+      let service = server(root: root, fixture: fixture)
+      let review = try await service.removal(
+        ticketID: nil, confirmation: "", authorization: nil, erasing: Fixture.auroraStub)
+      let ticket = try XCTUnwrap(review.ticket)
+      XCTAssertFalse(ticket.notes.contains { $0.contains("Btrfs") })
+
+      // The selected root now reads as part of the same filesystem. No partition moved.
+      disk.btrfsSuperblocks[Fixture.uuid(430)] = member
+      let stopped = try await service.removal(
+        ticketID: ticket.id, confirmation: ticket.confirmation, authorization: authorization(),
+        erasing: Fixture.auroraStub)
+      guard !stopped.completed else { return XCTFail(stopped.message) }
+      XCTAssertFalse(stopped.requiresReview)  // No interrupted removal journal.
+      XCTAssertTrue(stopped.message.contains("Btrfs"), stopped.message)
+      XCTAssertTrue(disk.unmounted.isEmpty)
+      XCTAssertTrue(disk.startupWrites.isEmpty)
+      XCTAssertTrue(disk.operations.isEmpty)
+      XCTAssertFalse(
+        try FileManager.default.contentsOfDirectory(atPath: root.path)
+          .contains { $0.hasPrefix("removal-") })
+
+      let fresh = try await service.removal(
+        ticketID: nil, confirmation: "", authorization: nil, erasing: Fixture.auroraStub)
+      let updated = try XCTUnwrap(fresh.ticket)
+      XCTAssertTrue(updated.notes.contains { $0.contains("2-device Btrfs") })
+      let approved = try await service.removal(
+        ticketID: updated.id, confirmation: updated.confirmation, authorization: authorization(),
+        erasing: Fixture.auroraStub)
+      XCTAssertTrue(approved.completed, approved.message)
+      XCTAssertEqual(disk.operations.count, Fixture.auroraMembers.count)
+    }
+
+    func testAChangedOrMissingBtrfsWarningStopsErase() throws {
+      let fixture = try Fixture.twoInstallations()
+      let disk = fixture.disk
+      let member = NativeBtrfsSuperblock(fsid: UUID().uuidString, numDevices: 2)
+      disk.btrfsSuperblocks[Fixture.uuid(430)] = member
+      disk.btrfsSuperblocks[Fixture.uuid(830)] = member
+      let reviewed = try AuroraRemovalPlan(
+        erasing: Fixture.auroraStub, disks: disk, collect: fixture.collect)
+      XCTAssertEqual(reviewed.eraseWarnings?.count, 1)
+      let executor = AuroraRemovalExecutor(disks: disk, collect: fixture.collect)
+      func expectRefusal() {
+        XCTAssertThrowsError(try executor.execute(reviewed) { _ in XCTFail("Unexpected record") }) {
+          XCTAssertTrue(($0 as? RemovalFailure)?.message.contains("Btrfs") == true)
+        }
+        XCTAssertTrue(disk.unmounted.isEmpty)
+        XCTAssertTrue(disk.operations.isEmpty)
+      }
+
+      // A missing peer still leaves one warning, but its advice changes.
+      disk.btrfsSuperblocks[Fixture.uuid(830)] = nil
+      expectRefusal()
+      // Without the selected root's superblock even that warning disappears.
+      disk.btrfsSuperblocks[Fixture.uuid(430)] = nil
+      expectRefusal()
+    }
+
     func testTwoMemberBtrfsRootPerRowEraseAndFreshInstallPath() throws {
       // Synthetic copy of a 251 GB internal GPT layout whose Btrfs root spans
       // two internal Linux partitions separated by the Fedora startup container:
