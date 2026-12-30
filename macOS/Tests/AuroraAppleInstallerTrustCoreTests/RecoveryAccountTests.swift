@@ -198,6 +198,22 @@
         CompletedRecoveryInstallation(binding: freshHex, target: target, espUUID: ids[1]))
     }
 
+    func testHistoricalJournalsUseOneStableDiagnosticBindingPerLiveInstallation() throws {
+      let esp = UUID().uuidString
+      func job(_ letter: String, _ partition: String) -> CompletedRecoveryInstallation {
+        CompletedRecoveryInstallation(
+          binding: String(repeating: letter, count: 64), target: target, espUUID: partition)
+      }
+      let reports = RecoveryAccountHandoff.diagnostics(
+        for: [job("b", esp), job("a", esp), job("c", UUID().uuidString)],
+        selected: { [:] },
+        disk: { id in
+          ["VolumeUUID": id, "APFSVolumeGroupID": self.target.groupUUID]
+        })
+      XCTAssertEqual(
+        reports.map { $0.installation.jobBinding }, [job("a", esp).binding, job("c", esp).binding])
+    }
+
     func testStartupDiagnosticsMatchTheVolumeGroupAndKeepUnreadableStateUnknown() throws {
       let job = CompletedRecoveryInstallation(
         binding: String(repeating: "e", count: 64), target: target, espUUID: UUID().uuidString)
@@ -242,6 +258,12 @@
       XCTAssertEqual(status(), .unknown)
       try Data().write(to: system.appendingPathComponent("IAPhysicalMedia-disabled.plist"))
       XCTAssertEqual(status(), .disabledWithoutReceipt)
+      let state = system.appendingPathComponent("Aurora/Recovery/State")
+      try fm.createDirectory(at: state, withIntermediateDirectories: true)
+      let pending = state.appendingPathComponent("installation.pending.json")
+      try Data().write(to: pending)
+      XCTAssertEqual(status(#"{"status":"installed"}"#), .unknown)
+      try fm.removeItem(at: pending)
       XCTAssertEqual(status(#"{"status":"installed"}"#), .installedReceipt)
       XCTAssertEqual(
         status(#"{"status":"installed","recoveryAccountRequired":true}"#), .accountPending)

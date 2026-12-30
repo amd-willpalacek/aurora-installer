@@ -10,7 +10,9 @@ struct StartupDiagnosticsSheet: View {
   @State var report: StartupDiagnostics? = nil
   @State private var problem: String?
   @State private var reenable = false
-  @State private var checking = false
+  @State private var needsRecheck = false
+  @State private var operation: Task<Void, Never>?
+  private var checking: Bool { operation != nil }
 
   var body: some View {
     VStack(alignment: .leading, spacing: Space.m) {
@@ -22,7 +24,7 @@ struct StartupDiagnosticsSheet: View {
           Text("Checking this installation…")
         }
       } else if let report {
-        StartupResults(report: report, inHandoff: row == nil)
+        StartupResults(report: report, inHandoff: row == nil, needsRecheck: needsRecheck)
       } else {
         if session.canDiagnoseStartup(rowID: row?.id) {
           Text(
@@ -48,11 +50,13 @@ struct StartupDiagnosticsSheet: View {
         }
         Spacer()
         Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-        if let row, let report, report.canResume {
-          Button("Finish Setup…") { run(resume: (row.id, report)) }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-        } else if session.canDiagnoseStartup(rowID: row?.id) {
+        if let row, let report, report.canResume, !needsRecheck {
+          Button(reenable ? "Turn On and Continue…" : "Finish Setup…") {
+            run(resume: (row.id, report))
+          }
+          .buttonStyle(.borderedProminent)
+          .keyboardShortcut(.defaultAction)
+        } else if checking || session.canDiagnoseStartup(rowID: row?.id) {
           Button(reenable ? "Turn On and Check…" : (report == nil ? "Check…" : "Check Again")) {
             run()
           }
@@ -66,24 +70,27 @@ struct StartupDiagnosticsSheet: View {
     .padding(Space.xl)
     .frame(width: 520)
     .interactiveDismissDisabled(checking)
+    .onDisappear { operation?.cancel() }
   }
 
   private func run(resume: (String, StartupDiagnostics)? = nil) {
     guard !checking else { return }
-    checking = true
     problem = nil
-    report = nil
-    Task {
-      defer { checking = false }
+    operation = Task {
+      defer { operation = nil }
       do {
         if let (id, result) = resume {
-          try await session.resumeStartup(rowID: id, report: result)
+          try await session.resumeStartup(
+            rowID: id, report: result, reenablingSwitchedOff: reenable)
           dismiss()
         } else {
           report = try await session.diagnoseStartup(
             rowID: row?.id, reenablingSwitchedOff: reenable)
+          needsRecheck = false
           reenable = false
         }
+      } catch is CancellationError {
+        return
       } catch InstallerHelperSetupError.switchedOff {
         reenable = true
         problem = PlainLanguage.authorizeHelperSwitchedOff
@@ -92,6 +99,7 @@ struct StartupDiagnosticsSheet: View {
       } catch InstallerHelperSetupError.busy {
         problem = PlainLanguage.authorizeHelperBusy
       } catch InstallerJobError.identityMismatch {
+        needsRecheck = true
         problem =
           "The installer couldn’t match this volume to one current installation record. Check the disk again before continuing. Don’t reset Linux to fix startup."
       } catch {
@@ -105,6 +113,7 @@ struct StartupDiagnosticsSheet: View {
 struct StartupResults: View {
   let report: StartupDiagnostics
   let inHandoff: Bool
+  let needsRecheck: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: Space.m) {
@@ -117,7 +126,11 @@ struct StartupResults: View {
           row("Recovery", Self.recovery(report.recovery))
         }.padding(Space.s)
       }
-      Text(Self.guidance(report, inHandoff: inHandoff))
+      if needsRecheck {
+        Text("Previous result. Check again before continuing.")
+      } else {
+        Text(Self.guidance(report, inHandoff: inHandoff))
+      }
       Text("These checks can’t confirm the current boot policy or whether Linux started.")
         .font(InstallerTheme.detail).foregroundStyle(.secondary)
     }
@@ -152,6 +165,10 @@ struct StartupResults: View {
   }
 
   static func guidance(_ report: StartupDiagnostics, inHandoff: Bool) -> String {
+    if report.requiresInstallationChoice {
+      return
+        "Several installations may need attention. Open Recovery for the one you want to finish."
+    }
     if report.canResume {
       let next =
         inHandoff

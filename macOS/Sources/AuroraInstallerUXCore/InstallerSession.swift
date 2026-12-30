@@ -688,30 +688,42 @@
       else { throw InstallerJobError.identityMismatch }
       isBusy = true
       defer { isBusy = false }
+      try Task.checkCancellation()
       try await environment.startHelperWithDialog(reenablingSwitchedOff: reenablingSwitchedOff)
       try Task.checkCancellation()
       let reports = try await environment.startupDiagnostics()
+      try Task.checkCancellation()
       let matches = reports.filter { $0.installation.systemVolume == id }
       // The existing inspect action cannot safely choose between multiple
       // unfinished installations. Don't offer a handoff it can't resolve.
       guard matches.count == 1, let report = matches.first,
-        !report.canResume || reports.filter({ $0.recovery != .installedReceipt }).count == 1,
         startupVolume(rowID: rowID) == id, try !environment.hasPendingInstallation(),
         rowID != nil
           || recoveryAccount?.reminder?.identifiesSameInstallation(as: report.installation) == true
       else { throw InstallerJobError.identityMismatch }
+      if report.canResume, reports.filter({ $0.recovery != .installedReceipt }).count > 1 {
+        return StartupDiagnostics(
+          installation: report.installation, selection: report.selection, recovery: report.recovery,
+          requiresInstallationChoice: true)
+      }
       return report
     }
 
     /// Diagnostics carry no ticket. Require the same fresh, authenticated
     /// inspection as Continue on the welcome screen before showing Shut Down.
-    public func resumeStartup(rowID: String, report: StartupDiagnostics) async throws {
+    public func resumeStartup(
+      rowID: String, report: StartupDiagnostics,
+      reenablingSwitchedOff: Bool = false
+    ) async throws {
       let id = report.installation.systemVolume
       guard !isBusy, report.canResume, startupVolume(rowID: rowID) == id,
         let host = lastHost, try !environment.hasPendingInstallation()
       else { throw InstallerJobError.identityMismatch }
       isBusy = true
       defer { isBusy = false }
+      try Task.checkCancellation()
+      try await environment.startHelperWithDialog(reenablingSwitchedOff: reenablingSwitchedOff)
+      try Task.checkCancellation()
       guard let reply = try await environment.inspectRecoveryAccount(),
         report.installation.matches(reply), startupVolume(rowID: rowID) == id,
         try !environment.hasPendingInstallation()

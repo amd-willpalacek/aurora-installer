@@ -156,15 +156,21 @@
     public let installation: RecoveryReminder
     public let selection: Selection
     public let recovery: Recovery
+    public let requiresInstallationChoice: Bool
 
-    public init(installation: RecoveryReminder, selection: Selection, recovery: Recovery) {
+    public init(
+      installation: RecoveryReminder, selection: Selection, recovery: Recovery,
+      requiresInstallationChoice: Bool = false
+    ) {
       self.installation = installation
       self.selection = selection
       self.recovery = recovery
+      self.requiresInstallationChoice = requiresInstallationChoice
     }
 
     public var canResume: Bool {
-      installation.valid && (recovery == .launcherWaiting || recovery == .accountPending)
+      !requiresInstallationChoice && installation.valid
+        && (recovery == .launcherWaiting || recovery == .accountPending)
     }
   }
 
@@ -172,6 +178,7 @@
     let binding: String
     let target: RecoveryAccountTarget
     let espUUID: String
+    var identity: String { target.systemUUID + ":" + espUUID }
   }
 
   /// The refusal of the shutdown that a password clears. Startup Disk in
@@ -612,12 +619,13 @@
         }
       }
       // Historical completed journals may name the same still-live target.
-      let identities = Set(found.map { $0.target.systemUUID + ":" + $0.espUUID })
+      let identities = Set(found.map(\.identity))
       guard identities.count <= 1 else {
         throw AccountSetupFailure(
           "Choose which completed installation should receive a recovery account.")
       }
-      return found.first
+      // Directory enumeration order can change between diagnose and inspect.
+      return found.min { $0.binding < $1.binding }
     }
 
     static func diagnostics(
@@ -631,7 +639,9 @@
       guard !installations.isEmpty else { return [] }
       let selectedGroup = (try? selected()["APFSVolumeGroupID"] as? String)
         .flatMap(UUID.init(uuidString:))
-      return installations.compactMap { job in
+      var seen = Set<String>()
+      return installations.sorted { $0.binding < $1.binding }.compactMap { job in
+        guard seen.insert(job.identity).inserted else { return nil }
         let target = job.target
         guard let id = UUID(uuidString: target.systemUUID),
           let group = UUID(uuidString: target.groupUUID),
@@ -664,18 +674,16 @@
       // Let the existing receipt check decide whether owner work applies.
       // A failed owner lookup must never look like successful completion.
       var accountPending: Bool? = false
-      let check: (URL, () -> Bool, (URL, Int) throws -> Data) throws -> Bool =
-        recoveryFinished(system:authorized:read:)
-      guard
-        let recorded = try? check(
-          system,
-          {
-            accountPending = try? authorized()
-            return accountPending ?? true
-          }, read), let accountPending
-      else { return .unknown }
+      let recorded = recoveryFinished(
+        system: system,
+        authorized: {
+          accountPending = try? authorized()
+          return accountPending ?? true
+        }, read: read)
+      guard let accountPending else { return .unknown }
       if accountPending { return .accountPending }
       if recorded { return .installedReceipt }
+      guard launcherInactive(system: system) else { return .unknown }
       return launcher == .disabled ? .disabledWithoutReceipt : .unknown
     }
 

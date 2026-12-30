@@ -1417,6 +1417,55 @@
       XCTAssertEqual(env.accountCalls, ["inspect", "inspect"])
     }
 
+    func testOtherUnfinishedInstallationAllowsInspectionButBlocksResume() async throws {
+      let (env, session, id, report) = try await startupFixture()
+      let target = RecoveryAccountTarget(
+        volumeName: "Other", systemUUID: UUID().uuidString, dataUUID: UUID().uuidString,
+        groupUUID: UUID().uuidString, prebootUUID: UUID().uuidString)
+      let other = RecoveryAccountReply(
+        ticket: "other", target: target, jobBinding: String(repeating: "b", count: 64))
+      env.reports.append(
+        StartupDiagnostics(
+          installation: try XCTUnwrap(other.reminder), selection: .unknown, recovery: .unknown))
+      let result = try await session.diagnoseStartup(rowID: id)
+      XCTAssertEqual(result.selection, report.selection)
+      XCTAssertEqual(result.recovery, report.recovery)
+      XCTAssertFalse(result.canResume)
+      do {
+        try await session.resumeStartup(rowID: id, report: result)
+        XCTFail("An ambiguous report cannot enter the handoff")
+      } catch InstallerJobError.identityMismatch {}
+      XCTAssertEqual(env.accountCalls, ["diagnose"])
+    }
+
+    func testStartupResumeRestartsTheHelperAndCanRetryWhenSwitchedOff() async throws {
+      let (env, session, id, _) = try await startupFixture()
+      let report = try await session.diagnoseStartup(rowID: id)
+      env.ensureHelperError = InstallerHelperSetupError.switchedOff
+      do {
+        try await session.resumeStartup(rowID: id, report: report)
+        XCTFail("Helper stopped")
+      } catch InstallerHelperSetupError.switchedOff {}
+      XCTAssertNil(session.recoveryAccount)
+      XCTAssertEqual(env.accountCalls, ["diagnose"])
+      try await session.resumeStartup(rowID: id, report: report, reenablingSwitchedOff: true)
+      XCTAssertEqual(env.calls, ["dialog", "dialog", "dialog:reenable"])
+      XCTAssertEqual(session.recoveryAccount?.ticket, "fresh")
+    }
+
+    func testCancelledStartupResumeCannotEnterRecovery() async throws {
+      let (env, session, id, report) = try await startupFixture()
+      let task = Task { @MainActor in try await session.resumeStartup(rowID: id, report: report) }
+      task.cancel()
+      do {
+        try await task.value
+        XCTFail("Cancelled resume")
+      } catch is CancellationError {}
+      XCTAssertTrue(env.calls.isEmpty)
+      XCTAssertNil(session.recoveryAccount)
+      XCTAssertFalse(session.isBusy)
+    }
+
     func testStartupCheckRejectsAmbiguousVolumesAndSupportsCancelledRetry() async throws {
       let (duplicate, blocked, duplicateID, _) = try await startupFixture(duplicate: true)
       XCTAssertFalse(blocked.canDiagnoseStartup(rowID: duplicateID))
