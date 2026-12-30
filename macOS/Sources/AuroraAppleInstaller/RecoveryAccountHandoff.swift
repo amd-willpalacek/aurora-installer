@@ -11,6 +11,7 @@
     public let message: String?
     /// The completed journal identity, never the short-lived XPC ticket.
     public let jobBinding: String?
+    public let diagnostics: [StartupDiagnostics]?
 
     public var reminder: RecoveryReminder? {
       guard let jobBinding, let target, let ticket, !ticket.isEmpty, message == nil,
@@ -25,13 +26,15 @@
 
     public init(
       ticket: String? = nil, target: RecoveryAccountTarget? = nil,
-      record: RecoveryAccountRecord? = nil, message: String? = nil, jobBinding: String? = nil
+      record: RecoveryAccountRecord? = nil, message: String? = nil, jobBinding: String? = nil,
+      diagnostics: [StartupDiagnostics]? = nil
     ) {
       self.ticket = ticket
       self.target = target
       self.record = record
       self.message = message
       self.jobBinding = jobBinding
+      self.diagnostics = diagnostics
     }
   }
 
@@ -142,6 +145,29 @@
     }
   }
 
+  /// A point-in-time observation of a journal and its live partitions. No
+  /// ticket, account details or authority to change the startup disk.
+  public struct StartupDiagnostics: Codable, Equatable, Sendable {
+    public enum Selection: String, Codable, Sendable { case selected, different, unknown }
+    public enum Recovery: String, Codable, Sendable {
+      case launcherWaiting, accountPending, installedReceipt, disabledWithoutReceipt, unknown
+    }
+
+    public let installation: RecoveryReminder
+    public let selection: Selection
+    public let recovery: Recovery
+
+    public init(installation: RecoveryReminder, selection: Selection, recovery: Recovery) {
+      self.installation = installation
+      self.selection = selection
+      self.recovery = recovery
+    }
+
+    public var canResume: Bool {
+      installation.valid && (recovery == .launcherWaiting || recovery == .accountPending)
+    }
+  }
+
   struct CompletedRecoveryInstallation: Equatable, Sendable {
     let binding: String
     let target: RecoveryAccountTarget
@@ -184,14 +210,18 @@
       guard status == 0 else { throw AccountSetupFailure(RecoveryStartupDiskRefusal.notChanged) }
     }
 
-    static func requireStartupSelection(for target: RecoveryAccountTarget) throws {
+    static func selectedStartupInfo() throws -> [String: Any] {
       let bytes = try AccountNativeCommand.checked(
         "/usr/sbin/bless", ["--getBoot", "--plist"])
       guard
         let selected = try PropertyListSerialization.propertyList(from: bytes, format: nil)
           as? [String: Any], let volume = selected["Boot Volume"] as? String, !volume.isEmpty
       else { throw AccountSetupFailure("Couldn’t verify the selected startup disk.") }
-      try requireStartupSelection(target, info: AccountNativeCommand.disk(volume))
+      return try AccountNativeCommand.disk(volume)
+    }
+
+    static func requireStartupSelection(for target: RecoveryAccountTarget) throws {
+      try requireStartupSelection(target, info: selectedStartupInfo())
     }
 
     static func requireStartupSelection(_ target: RecoveryAccountTarget, info: [String: Any]) throws
@@ -512,6 +542,7 @@
     static func discover(
       in workingDirectory: URL, binding: String? = nil, owner: uid_t = 0,
       read: (URL, Int) throws -> Data = RecoveryAccountInstaller.protectedRead,
+      observeVerified: ((CompletedRecoveryInstallation) -> Void)? = nil,
       partitions: () throws -> [String: Any] = RecoveryAccountHandoff.partitionList,
       liveTarget: (String, String) throws -> RecoveryAccountTarget =
         RecoveryAccountHandoff.liveTarget(group:esp:),
@@ -563,6 +594,15 @@
           do {
             try requireLivePartitions(evidence: evidence, listing: listing)
           } catch { continue }
+          // A diagnostic scan observes all verified installations, including
+          // finished ones, without selecting a target or issuing a ticket.
+          if let observeVerified {
+            observeVerified(
+              CompletedRecoveryInstallation(
+                binding: file.deletingPathExtension().lastPathComponent, target: current,
+                espUUID: identity.esp))
+            continue
+          }
           // Leave completed and deferred installs to the existing-install options.
           if binding == nil, finished(current) { continue }
           found.append(
@@ -578,6 +618,65 @@
           "Choose which completed installation should receive a recovery account.")
       }
       return found.first
+    }
+
+    static func diagnostics(
+      for installations: [CompletedRecoveryInstallation],
+      selected: () throws -> [String: Any] = RecoveryAccountHandoff.selectedStartupInfo,
+      disk: (String) throws -> [String: Any] = AccountNativeCommand.disk,
+      accountPending: (URL, RecoveryAccountTarget) throws -> Bool =
+        RecoveryAccountInstaller.canResumeAccount(system:target:),
+      read: (URL, Int) throws -> Data = RecoveryAccountInstaller.protectedRead
+    ) -> [StartupDiagnostics] {
+      guard !installations.isEmpty else { return [] }
+      let selectedGroup = (try? selected()["APFSVolumeGroupID"] as? String)
+        .flatMap(UUID.init(uuidString:))
+      return installations.compactMap { job in
+        let target = job.target
+        guard let id = UUID(uuidString: target.systemUUID),
+          let group = UUID(uuidString: target.groupUUID),
+          let info = try? disk(target.systemUUID),
+          (info["VolumeUUID"] as? String)?.uppercased() == target.systemUUID,
+          (info["APFSVolumeGroupID"] as? String)?.uppercased() == target.groupUUID
+        else { return nil }
+        let reminder = RecoveryReminder(jobBinding: job.binding, systemVolume: id)
+        guard reminder.valid else { return nil }
+        var recovery = StartupDiagnostics.Recovery.unknown
+        if let mount = info["MountPoint"] as? String, mount.hasPrefix("/Volumes/") {
+          let system = URL(fileURLWithPath: mount, isDirectory: true)
+          recovery = recoveryStatus(
+            system: system,
+            authorized: { try accountPending(system, target) },
+            read: read)
+        }
+        return StartupDiagnostics(
+          installation: reminder,
+          selection: selectedGroup.map { $0 == group ? .selected : .different } ?? .unknown,
+          recovery: recovery)
+      }
+    }
+
+    static func recoveryStatus(
+      system: URL, authorized: () throws -> Bool, read: (URL, Int) throws -> Data
+    ) -> StartupDiagnostics.Recovery {
+      let launcher = RecoveryReminder.launcherStatus(at: system)
+      if launcher == .waiting { return .launcherWaiting }
+      // Let the existing receipt check decide whether owner work applies.
+      // A failed owner lookup must never look like successful completion.
+      var accountPending: Bool? = false
+      let check: (URL, () -> Bool, (URL, Int) throws -> Data) throws -> Bool =
+        recoveryFinished(system:authorized:read:)
+      guard
+        let recorded = try? check(
+          system,
+          {
+            accountPending = try? authorized()
+            return accountPending ?? true
+          }, read), let accountPending
+      else { return .unknown }
+      if accountPending { return .accountPending }
+      if recorded { return .installedReceipt }
+      return launcher == .disabled ? .disabledWithoutReceipt : .unknown
     }
 
     /// An installed receipt can precede account finalization in paired Recovery.

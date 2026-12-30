@@ -126,7 +126,9 @@
       var authorized = false
       let state = root.appendingPathComponent("Aurora/Recovery/State")
       let receipt = state.appendingPathComponent("installation.json")
-      func discover(_ binding: String? = nil) throws -> CompletedRecoveryInstallation? {
+      func discover(
+        _ binding: String? = nil, observe: ((CompletedRecoveryInstallation) -> Void)? = nil
+      ) throws -> CompletedRecoveryInstallation? {
         try RecoveryAccountHandoff.discover(
           in: root, binding: binding, owner: getuid(),
           read: { url, limit in
@@ -134,6 +136,7 @@
             guard bytes.count <= limit else { throw AccountSetupFailure("Too large.") }
             return bytes
           },
+          observeVerified: observe,
           partitions: {
             listed += 1
             return listing
@@ -179,6 +182,11 @@
         "status": "installed", "recoveryAccountRequired": true,
       ]).write(to: receipt)
       XCTAssertNil(try discover())
+      var observed = [CompletedRecoveryInstallation]()
+      XCTAssertNil(try discover(observe: { observed.append($0) }))
+      XCTAssertEqual(
+        observed,
+        [CompletedRecoveryInstallation(binding: freshHex, target: target, espUUID: ids[1])])
       authorized = true
       XCTAssertEqual(try discover()?.binding, freshHex)
       try JSONSerialization.data(withJSONObject: [
@@ -188,6 +196,62 @@
       XCTAssertEqual(
         try discover(freshHex),
         CompletedRecoveryInstallation(binding: freshHex, target: target, espUUID: ids[1]))
+    }
+
+    func testStartupDiagnosticsMatchTheVolumeGroupAndKeepUnreadableStateUnknown() throws {
+      let job = CompletedRecoveryInstallation(
+        binding: String(repeating: "e", count: 64), target: target, espUUID: UUID().uuidString)
+      func diagnose(_ selected: String?, volume: String? = nil) -> [StartupDiagnostics] {
+        RecoveryAccountHandoff.diagnostics(
+          for: [job],
+          selected: {
+            guard let selected else { throw InstallerJobError.unavailable }
+            return ["APFSVolumeGroupID": selected]
+          },
+          disk: { id in
+            XCTAssertEqual(id, self.target.systemUUID)
+            return ["VolumeUUID": volume ?? id, "APFSVolumeGroupID": self.target.groupUUID]
+          })
+      }
+      let report = try XCTUnwrap(diagnose(target.groupUUID.lowercased()).first)
+      XCTAssertEqual(report.selection, .selected)
+      XCTAssertEqual(report.recovery, .unknown)
+      XCTAssertFalse(report.canResume)
+      XCTAssertEqual(diagnose(UUID().uuidString).first?.selection, .different)
+      XCTAssertEqual(diagnose(nil).first?.selection, .unknown)
+      XCTAssertEqual(diagnose("invalid").first?.selection, .unknown)
+      XCTAssertTrue(diagnose(target.groupUUID, volume: UUID().uuidString).isEmpty)
+      let bytes = try JSONEncoder().encode(RecoveryAccountReply(diagnostics: [report]))
+      let decoded = try JSONDecoder().decode(RecoveryAccountReply.self, from: bytes)
+      XCTAssertEqual(decoded.diagnostics, [report])
+      XCTAssertNil(decoded.ticket)
+      XCTAssertNil(decoded.reminder)
+      XCTAssertNil(
+        try JSONDecoder().decode(RecoveryAccountReply.self, from: Data("{}".utf8)).diagnostics)
+    }
+
+    func testDisabledLauncherIsNotProofOfRecoveryOrAReasonToRearmIt() throws {
+      let fm = FileManager.default
+      let system = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? fm.removeItem(at: system) }
+      try fm.createDirectory(at: system, withIntermediateDirectories: true)
+      func status(_ receipt: String = "{}") -> StartupDiagnostics.Recovery {
+        RecoveryAccountHandoff.recoveryStatus(
+          system: system, authorized: { true }, read: { _, _ in Data(receipt.utf8) })
+      }
+      XCTAssertEqual(status(), .unknown)
+      try Data().write(to: system.appendingPathComponent("IAPhysicalMedia-disabled.plist"))
+      XCTAssertEqual(status(), .disabledWithoutReceipt)
+      XCTAssertEqual(status(#"{"status":"installed"}"#), .installedReceipt)
+      XCTAssertEqual(
+        status(#"{"status":"installed","recoveryAccountRequired":true}"#), .accountPending)
+      XCTAssertEqual(
+        RecoveryAccountHandoff.recoveryStatus(
+          system: system, authorized: { throw InstallerJobError.unavailable },
+          read: { _, _ in Data(#"{"status":"installed","recoveryAccountRequired":true}"#.utf8) }),
+        .unknown)
+      try Data().write(to: system.appendingPathComponent(".IAPhysicalMedia"))
+      XCTAssertEqual(status(#"{"status":"installed"}"#), .launcherWaiting)
     }
 
     func testRecoveryIsFinishedOnlyWithAnInstalledReceiptAndNoActiveLauncher() throws {
