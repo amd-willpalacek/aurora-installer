@@ -11,6 +11,7 @@
       numDevices: UInt64 = 1,
       csumType: UInt16 = 0,
       bytenr: UInt64 = NativeBtrfsSuperblock.primaryOffset,
+      deviceByte: UInt8 = 0,
       sectorSize: UInt32 = 4096,
       nodeSize: UInt32 = 16_384,
       magic: [UInt8] = NativeBtrfsSuperblock.magicBytes
@@ -29,6 +30,7 @@
       writeUInt32LE(sectorSize, into: &bytes, at: 0x90)
       writeUInt32LE(nodeSize, into: &bytes, at: 0x94)
       writeUInt16LE(csumType, into: &bytes, at: 0xC4)
+      bytes[0x10B] = deviceByte
       let body = bytes[0x20..<NativeBtrfsSuperblock.superblockBytes]
       switch csumType {
       case 0:
@@ -98,6 +100,125 @@
       XCTAssertThrowsError(try NativeBtrfsSuperblock.probe(superblock: bytes))
       XCTAssertThrowsError(
         try NativeBtrfsSuperblock.probe(superblock: Self.makeSuperblock(numDevices: 0)))
+    }
+
+    func testProbeReadsOnlyCompleteSuperblockLocations() throws {
+      let primary: UInt64 = 64 << 10
+      let first: UInt64 = 64 << 20
+      let second: UInt64 = 256 << 30
+      let blank = Data(repeating: 0, count: 4096)
+      XCTAssertThrowsError(
+        try NativeBtrfsSuperblock.probe(size: primary + 4095) { _ in
+          XCTFail("Read outside the partition")
+          return blank
+        })
+      for (size, expected) in [
+        (primary + 4096, [primary]), (first + 4095, [primary]),
+        (first + 4096, [primary, first]), (second + 4095, [primary, first]),
+        (second + 4096, [primary, first, second]),
+      ] {
+        var offsets = [UInt64]()
+        let result = try NativeBtrfsSuperblock.probe(size: size) { offset in
+          offsets.append(offset)
+          return blank
+        }
+        XCTAssertNil(result)
+        XCTAssertEqual(offsets, expected)
+      }
+    }
+
+    func testProbeAcceptsMatchingMirrorsAndUnusedBackupLocations() throws {
+      let fsid = UUID()
+      for count: UInt64 in [1, 2] {
+        for checksum: UInt16 in [0, 2] {
+          let result = try NativeBtrfsSuperblock.probe(size: 300 << 30) { offset in
+            Self.makeSuperblock(fsid: fsid, numDevices: count, csumType: checksum, bytenr: offset)
+          }
+          XCTAssertEqual(result?.fsid, fsid.uuidString)
+          XCTAssertEqual(result?.numDevices, count)
+        }
+      }
+      // An image may occupy only part of the partition.
+      let result = try NativeBtrfsSuperblock.probe(size: 300 << 30) { offset in
+        if offset == 256 << 30 { return Data(repeating: 0, count: 4096) }
+        return Self.makeSuperblock(fsid: fsid, bytenr: offset)
+      }
+      XCTAssertEqual(result?.numDevices, 1)
+    }
+
+    func testProbeRefusesBackupOnlyOrConflictingMembershipAtEitherMirror() {
+      let fsid = UUID()
+      let blank = Data(repeating: 0, count: 4096)
+      for backup: UInt64 in [64 << 20, 256 << 30] {
+        for count: UInt64 in [1, 2] {
+          let orphan = Self.makeSuperblock(fsid: fsid, numDevices: count, bytenr: backup)
+          XCTAssertThrowsError(
+            try NativeBtrfsSuperblock.probe(size: 300 << 30) { $0 == backup ? orphan : blank })
+        }
+        for conflict in [
+          Self.makeSuperblock(bytenr: backup),
+          Self.makeSuperblock(fsid: fsid, numDevices: 2, bytenr: backup),
+          Self.makeSuperblock(fsid: fsid, bytenr: backup, deviceByte: 1),
+          Self.makeSuperblock(fsid: fsid, csumType: 2, bytenr: backup),
+        ] {
+          XCTAssertThrowsError(
+            try NativeBtrfsSuperblock.probe(size: 300 << 30) { offset in
+              offset == backup ? conflict : Self.makeSuperblock(fsid: fsid, bytenr: offset)
+            })
+        }
+      }
+    }
+
+    func testProbeNeverSubstitutesAnotherCopyForAFailedReadOrInvalidBlock() {
+      let fsid = UUID()
+      for bad: UInt64 in [64 << 10, 64 << 20, 256 << 30] {
+        func check(_ readBad: () throws -> Data) {
+          XCTAssertThrowsError(
+            try NativeBtrfsSuperblock.probe(size: 300 << 30) { offset in
+              if offset == bad { return try readBad() }
+              return Self.makeSuperblock(fsid: fsid, bytenr: offset)
+            })
+        }
+        check { throw CocoaError(.fileReadUnknown) }
+        check { Data(repeating: 0, count: 4095) }
+        check { Self.makeSuperblock(fsid: fsid, bytenr: bad == 64 << 10 ? 64 << 20 : 64 << 10) }
+        var corrupt = Self.makeSuperblock(fsid: fsid, bytenr: bad)
+        corrupt[0] ^= 1
+        check { corrupt }
+      }
+    }
+
+    func testBackupOnlyMembershipStopsResetAndEraseOnTheAffectedPartition() throws {
+      let snapshot = RemovalFixtures.converged()
+      let install = RemovalFixtures.convergedInstall
+      func part(_ uuid: String) throws -> RemovalPartition {
+        try XCTUnwrap(snapshot.partitions.first { $0.uuid == uuid })
+      }
+      let target = try NativePreservedInstallTarget(
+        disk: snapshot.disk, title: install.name, group: install.group,
+        stub: part(install.stub), esp: part(install.esp), boot: part(install.linux[0]),
+        root: part(install.linux[1]), identityDigest: "")
+      for (affected, backup) in [(target.boot, UInt64(64 << 20)), (target.root, UInt64(256 << 30))]
+      {
+        func read(_ current: RemovalPartition) throws -> NativeBtrfsSuperblock? {
+          try NativeBtrfsSuperblock.probe(size: current.size) { offset in
+            if current == affected && offset == backup {
+              return Self.makeSuperblock(numDevices: 2, bytenr: offset)
+            }
+            return Data(repeating: 0, count: 4096)
+          }
+        }
+        XCTAssertThrowsError(try target.checkBtrfs(in: snapshot, read: read)) {
+          XCTAssertEqual(
+            $0 as? NativePreservedInstallError, .unreadableBtrfs(identifier: affected.identifier))
+        }
+        XCTAssertThrowsError(
+          try NativeBtrfsSuperblock.multiDeviceEraseNotes(
+            erasing: [target.boot, target.root], snapshot: snapshot, read: read)
+        ) {
+          XCTAssertTrue(($0 as? RemovalFailure)?.message.contains(affected.identifier) == true)
+        }
+      }
     }
 
     func testRejectsCorruptOrInvalidSuperblocks() {

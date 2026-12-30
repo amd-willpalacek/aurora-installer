@@ -38,7 +38,7 @@
     var openFAT:
       @Sendable (_ device: String, _ blockSize: Int, _ size: UInt64) throws ->
         any RemovalFileReading = { try RemovalFATVolume.rawDevice($0, blockSize: $1, size: $2) }
-    /// Reads a Linux partition's primary Btrfs superblock from its raw device.
+    /// Reads a Linux partition's Btrfs superblocks from its raw device.
     var readBtrfsSuperblock: @Sendable (RemovalPartition) throws -> NativeBtrfsSuperblock? = {
       try NativeBtrfsSuperblock.probe(identifier: $0.identifier, size: $0.size)
     }

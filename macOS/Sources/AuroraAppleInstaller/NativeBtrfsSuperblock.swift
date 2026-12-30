@@ -3,9 +3,10 @@
   import Darwin
   import Foundation
 
-  /// Read-only inspection of a Linux Btrfs primary superblock without mounting.
+  /// Read-only inspection of Linux Btrfs superblocks without mounting.
   struct NativeBtrfsSuperblock: Equatable, Sendable {
     static let primaryOffset: UInt64 = 0x10000
+    private static let backupOffsets: [UInt64] = [64 << 20, 256 << 30]
     static let superblockBytes = 4096
     static let magicBytes: [UInt8] = Array("_BHRfS_M".utf8)
 
@@ -35,15 +36,15 @@
       self.deviceUUID = deviceUUID?.uppercased()
     }
 
-    /// Parses a 4 KiB primary Btrfs superblock (offset 0x10000), validating
+    /// Parses a 4 KiB Btrfs superblock at its own physical offset, validating
     /// magic, location, geometry, and checksum when CRC32C or SHA-256 is used.
-    init?(superblock data: Data) {
+    init?(superblock data: Data, at offset: UInt64 = Self.primaryOffset) {
       guard data.count == Self.superblockBytes else { return nil }
       let bytes = [UInt8](data)
       guard Array(bytes[Self.magicOffset..<(Self.magicOffset + 8)]) == Self.magicBytes else {
         return nil
       }
-      guard Self.uint64LE(bytes, at: Self.bytenrOffset) == Self.primaryOffset else { return nil }
+      guard Self.uint64LE(bytes, at: Self.bytenrOffset) == offset else { return nil }
       let numDevices = Self.uint64LE(bytes, at: Self.numDevicesOffset)
       let sectorSize = Self.uint32LE(bytes, at: Self.sectorSizeOffset)
       let nodeSize = Self.uint32LE(bytes, at: Self.nodeSizeOffset)
@@ -92,6 +93,26 @@
       guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFCHR else {
         throw CocoaError(.fileReadUnknown)
       }
+      return try probe(size: size) { offset in
+        try readSuperblock(descriptor: descriptor, at: offset)
+      }
+    }
+
+    static func probe(size: UInt64, read: (UInt64) throws -> Data) throws -> Self? {
+      guard size >= primaryOffset + UInt64(superblockBytes) else {
+        throw CocoaError(.fileReadUnknown)
+      }
+      let primary = try probe(superblock: read(primaryOffset))
+      // A filesystem can be smaller than its partition. A blank mirror slot is fine,
+      // but a Btrfs copy must agree with the primary, never stand in for it.
+      for offset in backupOffsets where offset + UInt64(superblockBytes) <= size {
+        guard let backup = try probe(superblock: read(offset), at: offset) else { continue }
+        guard backup == primary else { throw CocoaError(.fileReadCorruptFile) }
+      }
+      return primary
+    }
+
+    private static func readSuperblock(descriptor: Int32, at offset: UInt64) throws -> Data {
       var buffer = [UInt8](repeating: 0, count: superblockBytes)
       var done = 0
       while done < buffer.count {
@@ -99,20 +120,22 @@
           guard let base = raw.baseAddress else { return -1 }
           return pread(
             descriptor, base.advanced(by: done), raw.count - done,
-            off_t(primaryOffset) + off_t(done))
+            off_t(offset) + off_t(done))
         }
         if got < 0, errno == EINTR { continue }
         guard got > 0 else { throw CocoaError(.fileReadUnknown) }
         done += got
       }
-      return try probe(superblock: Data(buffer))
+      return Data(buffer)
     }
 
     /// Only a full read without the Btrfs signature counts as a negative result.
-    static func probe(superblock data: Data) throws -> Self? {
+    static func probe(superblock data: Data, at offset: UInt64 = primaryOffset) throws -> Self? {
       guard data.count == superblockBytes else { throw CocoaError(.fileReadUnknown) }
       guard data.dropFirst(magicOffset).starts(with: magicBytes) else { return nil }
-      guard let parsed = Self(superblock: data) else { throw CocoaError(.fileReadCorruptFile) }
+      guard let parsed = Self(superblock: data, at: offset) else {
+        throw CocoaError(.fileReadCorruptFile)
+      }
       return parsed
     }
 

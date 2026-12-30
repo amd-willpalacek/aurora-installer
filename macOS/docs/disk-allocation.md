@@ -8,9 +8,15 @@ For a macOS resize, the proposed allocation is subtracted from that container. F
 
 A chosen free extent is fixed: the recommendation's minimum, maximum and requested size are all the whole aligned extent, and the page shows no pencil and no draggable divider. It shows the breakdown read-only, with a line saying Aurora uses all of the free space and macOS keeps its size. Only a resize has a size to choose.
 
+## Btrfs checks for Reset and Erase
+
+Both operations read the 4 KiB primary superblock at 64 KiB and each [backup location](https://btrfs.readthedocs.io/en/latest/dev/On-disk-format.html#superblock) at 64 MiB and 256 GiB that fits entirely inside the partition. A failed or incomplete read, an invalid Btrfs block, or a backup with no matching primary stops the operation and names the partition. Each recognized copy must report its own offset and agree on the filesystem UUID, device UUID, device count and checksum type. The parser verifies CRC32C and SHA-256 checksums.
+
+A backup location without a Btrfs signature is allowed because the filesystem can be smaller than the partition. Only complete reads without a signature at any checked location rule out Btrfs.
+
 ## Reset on the Partitions screen
 
-Reset rewrites the Linux boot and root images. Before either write, including on retry, it checks both partitions for multi-device Btrfs membership. A multi-device member, a failed or incomplete read, or a Btrfs signature with invalid metadata stops Reset. A complete read without a Btrfs signature allows other filesystems. The check uses the primary superblock only.
+Reset rewrites the Linux boot and root images. Before either write, including on retry, it checks both partitions for multi-device Btrfs membership. Reset stops if either partition belongs to a multi-device filesystem.
 
 ## Erase on the Partitions screen
 
@@ -34,7 +40,7 @@ The helper's erase review (`AuroraRemovalPlan(erasing:)`) lists every partition 
 - containers are deleted first, with no force unmount;
 - an interrupted erase blocks all later disk changes until reviewed.
 
-At review and again before unmounting, Erase reads the primary Btrfs superblock area of each selected Linux filesystem partition. If it finds a multi-device filesystem, it also checks the other Linux filesystem partitions for members. A failed or incomplete read, or a Btrfs signature with metadata the parser rejects, stops Erase and names the partition. A complete read with no Btrfs signature needs no Btrfs warning.
+At review and again before unmounting, Erase checks the Btrfs superblocks of each selected Linux filesystem partition. If it finds a multi-device filesystem, it also checks the other Linux filesystem partitions for members.
 
 Before the first record, the row's mounted volumes are unmounted without force. A volume in use refuses, naming it; whenever execution stops before a record, what was unmounted is mounted again, and a volume that didn't mount again is named. If a deletion fails and a fresh scan shows the disk as reviewed minus what was already removed, the record ends `stopped`, which doesn't block later work: a fresh review plans what is left. Any other outcome keeps the record for review.
 
