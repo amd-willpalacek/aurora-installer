@@ -7,6 +7,14 @@
   final class AuroraRemovalDiskOperatorTests: XCTestCase {
     typealias F = RemovalFixtures
 
+    func testAnUnreadableLinuxPartitionCannotBeClearedForErase() {
+      let disks = MacRemovalDiskOperator()
+      let part = RemovalPartition(
+        identifier: "invalid-device", uuid: UUID().uuidString,
+        type: "Linux Filesystem", offset: 0, size: 4 << 30, name: "")
+      XCTAssertThrowsError(try disks.btrfsSuperblock(of: part))
+    }
+
     func testNativePlistParserMatchesTheModelAndUsesFixedCommands() throws {
       for model in [F.converged(), F.alarm(), F.fedora(), F.freeSpaceOnly(), F.windows()] {
         let disk = FakeDiskutil(model).makeOperator()

@@ -88,6 +88,18 @@
       }
     }
 
+    func testEraseProbeDistinguishesMissingSignatureFromUnreadableMetadata() throws {
+      let other = Self.makeSuperblock(magic: Array("NOTBTRFS".utf8))
+      XCTAssertNil(try NativeBtrfsSuperblock.probe(superblock: other))
+      XCTAssertThrowsError(try NativeBtrfsSuperblock.probe(superblock: other.prefix(512)))
+      var bytes = Self.makeSuperblock(numDevices: 2)
+      XCTAssertEqual(try NativeBtrfsSuperblock.probe(superblock: bytes)?.numDevices, 2)
+      bytes[0] ^= 1
+      XCTAssertThrowsError(try NativeBtrfsSuperblock.probe(superblock: bytes))
+      XCTAssertThrowsError(
+        try NativeBtrfsSuperblock.probe(superblock: Self.makeSuperblock(numDevices: 0)))
+    }
+
     func testRejectsCorruptOrInvalidSuperblocks() {
       var badCRC = Self.makeSuperblock(numDevices: 2, csumType: 0)
       badCRC[0x88] ^= 1
@@ -112,7 +124,7 @@
       XCTAssertEqual(NativeBtrfsSuperblock.crc32c(Array("123456789".utf8)), 0xE306_9283)
     }
 
-    func testMultiDeviceEraseNotesSuppressWarningWhenAllMembersAreErasedTogether() {
+    func testMultiDeviceEraseNotesSuppressWarningWhenAllMembersAreErasedTogether() throws {
       let fsid = "2F2D58AC-1BCD-4CE0-A66C-DEF37F2F873A"
       let partA = RemovalPartition(
         identifier: "disk0s3", uuid: "00000000-0000-0000-0000-000000000300",
@@ -129,7 +141,7 @@
         partA.uuid: NativeBtrfsSuperblock(fsid: fsid, numDevices: 2),
         partB.uuid: NativeBtrfsSuperblock(fsid: fsid, numDevices: 2),
       ]
-      let notes = NativeBtrfsSuperblock.multiDeviceEraseNotes(
+      let notes = try NativeBtrfsSuperblock.multiDeviceEraseNotes(
         erasing: [partA, partB], snapshot: snapshot
       ) { superblocks[$0.uuid] }
       XCTAssertTrue(notes.isEmpty, notes.joined(separator: "\n"))

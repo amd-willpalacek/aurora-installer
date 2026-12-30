@@ -314,6 +314,7 @@
     /// Removes this partition, then reports a failure anyway.
     var removesThenFails: String?
     var busy = Set<String>()
+    var unreadableBtrfs = Set<String>()
     var btrfsSuperblocks = [String: NativeBtrfsSuperblock]()
     var afterPlanning: ((FakeRemovalDisk) -> Void)?
     let failAt: Int?
@@ -354,8 +355,9 @@
       remounted += identifiers
       return identifiers.filter(remountFailures.contains)
     }
-    func btrfsSuperblock(of partition: RemovalPartition) -> NativeBtrfsSuperblock? {
-      btrfsSuperblocks[partition.uuid]
+    func btrfsSuperblock(of partition: RemovalPartition) throws -> NativeBtrfsSuperblock? {
+      if unreadableBtrfs.contains(partition.uuid) { throw CocoaError(.fileReadUnknown) }
+      return btrfsSuperblocks[partition.uuid]
     }
     func setMacOSStartup(
       _ snapshot: RemovalSnapshot, nextOnly: Bool, authorization: MachineOwnerAuthorization

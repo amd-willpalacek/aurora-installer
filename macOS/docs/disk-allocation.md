@@ -30,6 +30,8 @@ The helper's erase review (`AuroraRemovalPlan(erasing:)`) lists every partition 
 - containers are deleted first, with no force unmount;
 - an interrupted erase blocks all later disk changes until reviewed.
 
+At review and again before unmounting, Erase reads the primary Btrfs superblock area of each selected Linux filesystem partition. If it finds a multi-device filesystem, it also checks the other Linux filesystem partitions for members. A failed or incomplete read, or a Btrfs signature with metadata the parser rejects, stops Erase and names the partition. A complete read with no Btrfs signature needs no Btrfs warning.
+
 Before the first record, the row's mounted volumes are unmounted without force. A volume in use refuses, naming it; whenever execution stops before a record, what was unmounted is mounted again, and a volume that didn't mount again is named. If a deletion fails and a fresh scan shows the disk as reviewed minus what was already removed, the record ends `stopped`, which doesn't block later work: a fresh review plans what is left. Any other outcome keeps the record for review.
 
 macOS is set as the startup disk first only when the row holds the startup disk or a one-time startup choice, or either can't be told and the row has a container. An erase ticket runs only as the erase it was reviewed for. Only the installer journals whose planned extent overlaps the erased space are moved aside; other installations keep theirs. Returning space to macOS still moves them all aside, as before.

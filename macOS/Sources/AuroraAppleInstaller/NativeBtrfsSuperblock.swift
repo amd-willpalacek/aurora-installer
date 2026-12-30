@@ -79,17 +79,24 @@
       ).uuidString
     }
 
-    /// Reads the primary Btrfs superblock from `/dev/r<identifier>` read-only.
+    /// Best-effort lookup for the preserved-install peer check.
     static func read(identifier: String, size: UInt64) -> Self? {
+      try? probe(identifier: identifier, size: size)
+    }
+
+    /// Erase must distinguish a readable non-Btrfs partition from a failed probe.
+    static func probe(identifier: String, size: UInt64) throws -> Self? {
       guard NativeInspectionCommands.identifier(identifier),
         size >= primaryOffset + UInt64(superblockBytes)
-      else { return nil }
+      else { throw CocoaError(.fileReadUnknown) }
       let path = "/dev/r" + identifier
       let descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-      guard descriptor >= 0 else { return nil }
+      guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
       defer { close(descriptor) }
       var info = stat()
-      guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFCHR else { return nil }
+      guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFCHR else {
+        throw CocoaError(.fileReadUnknown)
+      }
       var buffer = [UInt8](repeating: 0, count: superblockBytes)
       var done = 0
       while done < buffer.count {
@@ -100,10 +107,18 @@
             off_t(primaryOffset) + off_t(done))
         }
         if got < 0, errno == EINTR { continue }
-        guard got > 0 else { return nil }
+        guard got > 0 else { throw CocoaError(.fileReadUnknown) }
         done += got
       }
-      return Self(superblock: Data(buffer))
+      return try probe(superblock: Data(buffer))
+    }
+
+    /// Only a full read without the Btrfs signature counts as a negative result.
+    static func probe(superblock data: Data) throws -> Self? {
+      guard data.count == superblockBytes else { throw CocoaError(.fileReadUnknown) }
+      guard data.dropFirst(magicOffset).starts(with: magicBytes) else { return nil }
+      guard let parsed = Self(superblock: data) else { throw CocoaError(.fileReadCorruptFile) }
+      return parsed
     }
 
     /// Returns device count and other Linux partitions on the same disk that
@@ -126,20 +141,28 @@
     /// Btrfs filesystem while another member stays outside the erased row.
     static func multiDeviceEraseNotes(
       erasing members: [RemovalPartition], snapshot: RemovalSnapshot,
-      read: (RemovalPartition) -> Self?
-    ) -> [String] {
+      read: (RemovalPartition) throws -> Self?
+    ) throws -> [String] {
+      func checked(_ part: RemovalPartition) throws -> Self? {
+        do { return try read(part) } catch {
+          throw RemovalFailure(
+            message:
+              "Couldn’t check whether \(part.identifier) belongs to a multi-device Btrfs filesystem. Erase stopped before changing the disk.",
+            complete: true)
+        }
+      }
       let erasedLinux = members.filter { $0.type == "Linux Filesystem" }
         .sorted { $0.offset < $1.offset }
       guard !erasedLinux.isEmpty else { return [] }
-      let erasedBtrfs = erasedLinux.compactMap { part in
-        read(part).flatMap { $0.isMultiDevice ? (partition: part, info: $0) : nil }
+      let erasedBtrfs = try erasedLinux.compactMap { part in
+        try checked(part).flatMap { $0.isMultiDevice ? (partition: part, info: $0) : nil }
       }
       guard !erasedBtrfs.isEmpty else { return [] }
       let erasedUUIDs = Set(members.map(\.uuid))
-      let keptBtrfs = snapshot.partitions
+      let keptBtrfs = try snapshot.partitions
         .filter { !erasedUUIDs.contains($0.uuid) && $0.type == "Linux Filesystem" }
         .sorted { $0.offset < $1.offset }
-        .compactMap { part in read(part).map { (partition: part, info: $0) } }
+        .compactMap { part in try checked(part).map { (partition: part, info: $0) } }
       var seenFSIDs = Set<String>()
       var notes = [String]()
       for entry in erasedBtrfs where seenFSIDs.insert(entry.info.fsid).inserted {

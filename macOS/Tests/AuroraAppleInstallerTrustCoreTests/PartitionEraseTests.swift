@@ -91,11 +91,50 @@
         recommendation.maximumBytes + NativePlanRequest.allocationUnitBytes, free.lengthBytes)
     }
 
+    func testUnreadableBtrfsMetadataStopsReviewAndExecution() throws {
+      for checkingPeer in [false, true] {
+        let fixture = try Fixture.twoInstallations()
+        let disk = fixture.disk
+        let selected = Fixture.uuid(430)
+        let peer = Fixture.uuid(830)
+        if checkingPeer {
+          disk.btrfsSuperblocks[selected] = NativeBtrfsSuperblock(
+            fsid: UUID().uuidString, numDevices: 2)
+        }
+        let unreadable = checkingPeer ? peer : selected
+        let part = try XCTUnwrap(disk.state.partitions.first { $0.uuid == unreadable })
+        func review() throws -> AuroraRemovalPlan {
+          try AuroraRemovalPlan(erasing: Fixture.auroraStub, disks: disk, collect: fixture.collect)
+        }
+        func checkFailure(_ error: any Error) {
+          let message = (error as? RemovalFailure)?.message ?? ""
+          XCTAssertTrue(message.contains(part.identifier), message)
+          XCTAssertTrue(message.contains("Btrfs"), message)
+        }
+
+        // A persistent read error must never produce a ticket, even on a second review.
+        disk.unreadableBtrfs = [unreadable]
+        XCTAssertThrowsError(try review(), "", checkFailure)
+        XCTAssertThrowsError(try review(), "", checkFailure)
+
+        // A valid ticket cannot be used if the read fails only at confirmation.
+        disk.unreadableBtrfs = []
+        let plan = try review()
+        disk.unreadableBtrfs = [unreadable]
+        let executor = AuroraRemovalExecutor(disks: disk, collect: fixture.collect)
+        XCTAssertThrowsError(
+          try executor.execute(plan) { _ in XCTFail("Unexpected record") }, "", checkFailure)
+        XCTAssertTrue(disk.unmounted.isEmpty)
+        XCTAssertTrue(disk.startupWrites.isEmpty)
+        XCTAssertTrue(disk.operations.isEmpty)
+      }
+    }
+
     func testANewBtrfsWarningRequiresAnotherEraseReviewBeforeUnmounting() async throws {
       let fixture = try Fixture.twoInstallations()
       let disk = fixture.disk
       let member = NativeBtrfsSuperblock(fsid: UUID().uuidString, numDevices: 2)
-      // Only the other row's member is readable during review.
+      // Only the other row has a Btrfs signature during review.
       disk.btrfsSuperblocks[Fixture.uuid(830)] = member
       let root = try temporaryDirectory()
       defer { try? FileManager.default.removeItem(at: root) }
@@ -152,7 +191,7 @@
       // A missing peer still leaves one warning, but its advice changes.
       disk.btrfsSuperblocks[Fixture.uuid(830)] = nil
       expectRefusal()
-      // Without the selected root's superblock even that warning disappears.
+      // When the selected root no longer has a Btrfs signature the warning disappears.
       disk.btrfsSuperblocks[Fixture.uuid(430)] = nil
       expectRefusal()
     }
@@ -278,7 +317,7 @@
       // 3. Multi-device Btrfs check identifies disk0s3 as peer of disk0s7.
       let peerCheck = try XCTUnwrap(
         NativeBtrfsSuperblock.multiDevicePeerPartitions(
-          for: member1, in: disk.state, read: disk.btrfsSuperblock(of:)))
+          for: member1, in: disk.state, read: { disk.btrfsSuperblocks[$0.uuid] }))
       XCTAssertEqual(peerCheck.deviceCount, 2)
       XCTAssertEqual(peerCheck.peers.map(\.identifier), ["disk0s3"])
 

@@ -358,7 +358,7 @@
         anchor: anchor.uppercased(), name: region.name, memberUUIDs: region.memberUUIDs,
         freedOffset: freed?.offset ?? region.offsetBytes,
         freedBytes: freed?.length ?? members.reduce(0) { $0 + $1.size })
-      let warnings = NativeBtrfsSuperblock.multiDeviceEraseNotes(
+      let warnings = try NativeBtrfsSuperblock.multiDeviceEraseNotes(
         erasing: members, snapshot: snapshot, read: disks.btrfsSuperblock(of:))
       eraseWarnings = warnings.isEmpty ? nil : warnings
       startup = try Self.erasedStartup(members: members, disks: disks, snapshot: snapshot)
@@ -589,8 +589,8 @@
       -> [String]
     /// Mounts volumes again; returns the ones that didn't mount.
     func remountVolumes(_ identifiers: [String]) -> [String]
-    /// Reads the primary Btrfs superblock of a Linux partition without mounting it.
-    func btrfsSuperblock(of partition: RemovalPartition) -> NativeBtrfsSuperblock?
+    /// Nil means no Btrfs signature. An incomplete or invalid read must throw.
+    func btrfsSuperblock(of partition: RemovalPartition) throws -> NativeBtrfsSuperblock?
   }
 
   extension RemovalDiskOperating {
@@ -599,7 +599,9 @@
       -> [String]
     { [] }
     func remountVolumes(_ identifiers: [String]) -> [String] { [] }
-    func btrfsSuperblock(of partition: RemovalPartition) -> NativeBtrfsSuperblock? { nil }
+    func btrfsSuperblock(of partition: RemovalPartition) throws -> NativeBtrfsSuperblock? {
+      throw CocoaError(.fileReadUnknown)
+    }
   }
 
   /// A volume in use refused to unmount.
@@ -667,10 +669,10 @@
         }
         guard region.memberUUIDs == erased.memberUUIDs else { throw changed }
 
-        // A Btrfs member may become readable without any partition moving.
+        // Btrfs membership can change without any partition moving.
         // Use current device names and check the exact warnings the person saw.
         let members = try plan.members.map { try plan.live($0, in: current.snapshot) }
-        let warnings = NativeBtrfsSuperblock.multiDeviceEraseNotes(
+        let warnings = try NativeBtrfsSuperblock.multiDeviceEraseNotes(
           erasing: members, snapshot: current.snapshot, read: disks.btrfsSuperblock(of:))
         guard warnings == (plan.eraseWarnings ?? []) else {
           throw RemovalFailure(
